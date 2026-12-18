@@ -21,7 +21,21 @@ from questions import (
 )
 
 # ----------------------------------------------------------------------
-# 1. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER
+# 1. ЗАГРУЗКА БАЗЫ ЗНАНИЙ ИЗ ФАЙЛА
+# ----------------------------------------------------------------------
+KB_FILE_PATH = "knowledge_base_proforientation.txt"
+KB_CONTENT = ""
+
+if os.path.exists(KB_FILE_PATH):
+    try:
+        with open(KB_FILE_PATH, "r", encoding="utf-8") as f:
+            KB_CONTENT = f.read()
+        print("✅ База знаний успешно загружена из файла!")
+    except Exception as e:
+        logging.error(f"Ошибка чтения файла базы знаний: {e}")
+
+# ----------------------------------------------------------------------
+# 2. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER
 # ----------------------------------------------------------------------
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -43,7 +57,7 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
 # ----------------------------------------------------------------------
-# 2. СОСТОЯНИЯ FSM
+# 3. СОСТОЯНИЯ FSM
 # ----------------------------------------------------------------------
 class UserState(StatesGroup):
     lang = State()          # "kz" или "ru"
@@ -65,7 +79,7 @@ TEST_NAMES = {
 }
 
 # ----------------------------------------------------------------------
-# 3. ВЫЗОВ ИИ СИНХРОННО (ДЛЯ ВЫЗОВА В THREAD)
+# 4. ВЫЗОВ ИИ
 # ----------------------------------------------------------------------
 def call_groq_api(prompt: str) -> str:
     clean_key = GROQ_API_KEY.strip() if GROQ_API_KEY else ""
@@ -76,21 +90,21 @@ def call_groq_api(prompt: str) -> str:
     payload = {
         "model": MODEL_NAME,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.5,
-        "max_tokens": 1200
+        "temperature": 0.4,
+        "max_tokens": 1300
     }
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=35)
         if res.status_code != 200:
             logging.error(f"Groq API Error {res.status_code}: {res.text}")
             return f"⚠️ Ошибка сервера ИИ ({res.status_code})"
-        return res.json()["choices"][0]["message"]["content"]
+        return res.json()["choices"]["message"]["content"]
     except Exception as e:
         logging.error(f"Groq Request Exception: {e}")
         return f"⚠️ Ошибка подключения к ИИ: {e}"
 
 # ----------------------------------------------------------------------
-# 4. КНОПКИ И МЕНЮ
+# 5. КНОПКИ И МЕНЮ
 # ----------------------------------------------------------------------
 def get_language_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -241,8 +255,8 @@ async def process_choice(message: types.Message, state: FSMContext, choice_code:
         
     q = questions[step]
     selected_option = q["a"] if choice_code == "ans_a" else q["b"]
+    category = selected_option[1]
     
-    category = str(selected_option[1])
     answers[category] = answers.get(category, 0) + 1
     
     await state.update_data(step=step + 1, answers=answers)
@@ -278,19 +292,23 @@ async def finish_current_step(message: types.Message, state: FSMContext):
     answers = data.get("answers", {})
     lang = data.get("lang", "ru")
     
+    kb_context = f"\n\nОБЯЗАТЕЛЬНО ИСПОЛЬЗУЙ СЛЕДУЮЩУЮ БАЗУ ЗНАНИЙ И МАТРИЦУ РАСШИФРОВКИ:\n{KB_CONTENT}\n" if KB_CONTENT else ""
+    
     if mode == "single":
         wait_text = "⏳ **ИИ анализирует ваши ответы... Пожалуйста, подождите...**" if lang == "ru" else "⏳ **Жасанды интеллект жауаптарыңызды талдауда... Күте тұрыңыз...**"
         await message.answer(wait_text, parse_mode="Markdown")
         
         prompt_lang = "СТРОГО НА РУССКОМ ЯЗЫКЕ" if lang == "ru" else "СТРОГО НА КАЗАХСКОМ ЯЗЫКЕ"
         prompt = f"""
-Ты профессиональный профориентолог. Пользователь прошел тест: {test_type.upper()}.
+Ты профессиональный профориентолог и эксперт по психологическому тестированию.
+{kb_context}
+Пользователь прошел тест: {test_type.upper()}.
 Набранные баллы: {answers}.
 
-Сформируй развернутый аналитический отчет {prompt_lang}:
-1. Опиши ведущие склонности и психотип пользователя.
-2. Предложи 3-5 конкретных актуальных профессий с описанием необходимых Hard/Soft Skills.
-3. Дай пошаговые рекомендации по выбору образования и карьере.
+Сформируй развернутый аналитический отчет {prompt_lang} НА ОСНОВЕ ПРЕДОСТАВЛЕННОЙ БАЗЫ ЗНАНИЙ:
+1. Опиши ведущие склонности, психотип и профессионально важные качества (ПВК) пользователя.
+2. Предложи 3-5 конкретных актуальных профессий из базы знаний с описанием Требований к навыкам (Hard/Soft Skills).
+3. Дай пошаговые рекомендации по выбору образования и карьере (согласно направлениям обучения из базы знаний).
 """
         result_text = await asyncio.to_thread(call_groq_api, prompt)
         await message.answer(result_text, reply_markup=get_main_keyboard(lang))
@@ -317,14 +335,16 @@ async def finish_current_step(message: types.Message, state: FSMContext):
             
             prompt_lang = "СТРОГО НА РУССКОМ ЯЗЫКЕ" if lang == "ru" else "СТРОГО НА КАЗАХСКОМ ЯЗЫКЕ"
             prompt = f"""
-Ты главный эксперт по профориентации. Пользователь прошел ПОЛНЫЙ КОМПЛЕКС из 5 тестов.
-Итоговая психометрическая матрица баллов: {all_results}.
+Ты главный эксперт по профориентации.
+{kb_context}
+Пользователь прошел ПОЛНЫЙ КОМПЛЕКС из 5 тестов.
+Итоговая психометрическая матрица баллов по всем шкалам: {all_results}.
 
-Сформируй ГЛУБОКИЙ ЕДИНЫЙ ПРОФОРИЕНТАЦИОННЫЙ ПОРТРЕТ {prompt_lang}:
+Сформируй ГЛУБОКИЙ ЕДИНЫЙ ПРОФОРИЕНТАЦИОННЫЙ ПОРТРЕТ {prompt_lang} НА ОСНОВЕ ПРЕДОСТАВЛЕННОЙ БАЗЫ ЗНАНИЙ:
 1. Синтезируй результаты: Предмет труда (Климов) + Тип личности (Холланд) + Склонности (Йовайши) + Архетип (Икигай) + Якоря карьеры (Шейн).
-2. Выдели идеальный профиль человека и его уникальные суперсилы.
-3. Топ-5 идеально подходящих профессий с описанием Hard/Soft Skills.
-4. Персональная дорожная карта развития и рекомендации по выбору учебного заведения.
+2. Выдели идеальный профиль человека, его суперсилы и профессионально важные качества (ПВК) из базы знаний.
+3. Подбери 3-5 идеально подходящих профессий с описанием необходимых Hard/Soft Skills из базы знаний.
+4. Построй персональную дорожную карту развития и укажи подходящие направления высшего и среднего образования из базы знаний.
 """
             result_text = await asyncio.to_thread(call_groq_api, prompt)
             await message.answer(result_text, reply_markup=get_main_keyboard(lang))
@@ -332,12 +352,12 @@ async def finish_current_step(message: types.Message, state: FSMContext):
             await state.update_data(lang=lang)
 
 # ----------------------------------------------------------------------
-# 5. ЗАПУСК БОТА
+# 6. ЗАПУСК БОТА
 # ----------------------------------------------------------------------
 async def main():
     logging.basicConfig(level=logging.INFO)
     threading.Thread(target=run_health_check_server, daemon=True).start()
-    print("🚀 Бот профориентации запущен!")
+    print("🚀 Бот профориентации с поддержкой базы знаний запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
