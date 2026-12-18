@@ -1,3 +1,5 @@
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 import os
 import asyncio
 import logging
@@ -160,8 +162,22 @@ def generate_ai_report(lang: str, scores: dict) -> str:
 
     return call_groq_api(prompt)
 
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+def run_health_check_server():
+    port = int(os.getenv("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    server.serve_forever()
+
 async def main():
     logging.basicConfig(level=logging.INFO)
+    # Запуск фонового сервера для бесплатного тарифа Render
+    threading.Thread(target=run_health_check_server, daemon=True).start()
+    
     print("🚀 Бот профориентации запущен через Groq API!")
     await dp.start_polling(bot)
 
