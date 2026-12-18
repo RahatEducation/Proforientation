@@ -8,6 +8,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
 from aiogram.types import Message
 from questions import KLIMOV_QUESTIONS
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 # Безопасное чтение ключей из переменных окружения
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
@@ -33,23 +34,22 @@ user_state = {}
 def get_initial_scores():
     return {"ЧП": 0, "ЧТ": 0, "ЧЧ": 0, "ЧЗ": 0, "ЧХ": 0}
 
-@dp.message(CommandStart())
-async def cmd_start(message: Message):
-    user_id = message.from_user.id
-    user_state[user_id] = {
-        "lang": "ru",
-        "step": 0,
-        "scores": get_initial_scores()
-    }
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    """Главное меню выбора тестов"""
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📌 Тест 1: Предмет труда (по Климову)", callback_data="test_klimov")],
+        [InlineKeyboardButton(text="🎯 Тест 2: Тип личности (по Холланду RIASEC)", callback_data="test_holland")],
+        [InlineKeyboardButton(text="📊 Тест 3: Склонности (по Йовайши)", callback_data="test_yovaysha")],
+        [InlineKeyboardButton(text="🚀 Экспресс-консультация ИИ", callback_data="ai_consult")]
+    ])
     
     welcome_text = (
-        "Привет! 👋 Мен профориентация бойынша жеке кеңесшіңізбін.\n\n"
-        "Я помогу определить твои склонности по методике ДДО Климова (20 вопросов).\n"
-        "Опрос өту үшін тілді таңдаңыз / Выберите язык:\n\n"
-        "1️⃣ Напишите **1** или **Қазақша** — қазақ тілінде өту.\n"
-        "2️⃣ Напишите **2** или **Русский** — пройти на русском."
+        "👋 **Сәлеметсіз бе! / Здравствуйте!**\n\n"
+        "Я ваш интерактивный профориентационный консультант.\n"
+        "Выберите тест или нужный раздел в меню ниже:"
     )
-    await message.answer(welcome_text)
+    await message.answer(welcome_text, reply_markup=keyboard, parse_mode="Markdown")
 
 @dp.message()
 async def handle_message(message: Message):
