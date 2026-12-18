@@ -1,0 +1,169 @@
+import os
+import asyncio
+import logging
+import requests
+from aiogram import Bot, Dispatcher
+from aiogram.filters import CommandStart
+from aiogram.types import Message
+from questions import KLIMOV_QUESTIONS
+
+# Безопасное чтение ключей из переменных окружения
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
+
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+MODEL_NAME = "qwen-2.5-32b"  # Мощная 32B модель Qwen на сервере Groq
+
+def load_knowledge_base():
+    kb_path = "knowledge_base_proforientation.txt"
+    if os.path.exists(kb_path):
+        with open(kb_path, "r", encoding="utf-8") as f:
+            return f.read()[:3000]
+    return ""
+
+KB_TEXT = load_knowledge_base()
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
+user_state = {}
+
+def get_initial_scores():
+    return {"ЧП": 0, "ЧТ": 0, "ЧЧ": 0, "ЧЗ": 0, "ЧХ": 0}
+
+@dp.message(CommandStart())
+async def cmd_start(message: Message):
+    user_id = message.from_user.id
+    user_state[user_id] = {
+        "lang": "ru",
+        "step": 0,
+        "scores": get_initial_scores()
+    }
+    
+    welcome_text = (
+        "Привет! 👋 Мен профориентация бойынша жеке кеңесшіңізбін.\n\n"
+        "Я помогу определить твои склонности по методике ДДО Климова (20 вопросов).\n"
+        "Опрос өту үшін тілді таңдаңыз / Выберите язык:\n\n"
+        "1️⃣ Напишите **1** или **Қазақша** — қазақ тілінде өту.\n"
+        "2️⃣ Напишите **2** или **Русский** — пройти на русском."
+    )
+    await message.answer(welcome_text)
+
+@dp.message()
+async def handle_message(message: Message):
+    user_id = message.from_user.id
+    raw_text = message.text.strip()
+
+    if user_id not in user_state:
+        user_state[user_id] = {"lang": "ru", "step": 0, "scores": get_initial_scores()}
+
+    state = user_state[user_id]
+
+    if state["step"] == 0:
+        if "1" in raw_text or "қазақ" in raw_text.lower() or "баста" in raw_text.lower():
+            state["lang"] = "kk"
+        else:
+            state["lang"] = "ru"
+        state["step"] = 1
+        await send_question(message, state)
+        return
+
+    clean_text = raw_text.lower().replace(")", "").replace(".", "").replace(":", "").strip()
+
+    current_q_idx = state["step"] - 1
+    if current_q_idx < len(KLIMOV_QUESTIONS):
+        q_data = KLIMOV_QUESTIONS[current_q_idx]
+
+        is_option_a = clean_text in ["a", "а", "1"] or clean_text.startswith("а") or clean_text.startswith("a")
+        is_option_b = clean_text in ["b", "б", "2"] or clean_text.startswith("б") or clean_text.startswith("b")
+
+        if is_option_a:
+            chosen_type = q_data["options"]["A"]["type"]
+            state["scores"][chosen_type] += 1
+            state["step"] += 1
+        elif is_option_b:
+            chosen_type = q_data["options"]["B"]["type"]
+            state["scores"][chosen_type] += 1
+            state["step"] += 1
+        else:
+            await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+            ai_reply = answer_user_question(state["lang"], raw_text)
+            await message.answer(ai_reply)
+            await send_question(message, state)
+            return
+
+        if state["step"] - 1 < len(KLIMOV_QUESTIONS):
+            await send_question(message, state)
+        else:
+            await message.answer("⏳ Рахмет! Нәтижелер талдануда..." if state["lang"] == "kk" else "⏳ Спасибо! Анализирую результаты...")
+            await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+            
+            report = generate_ai_report(state["lang"], state["scores"])
+            await message.answer(report)
+
+async def send_question(message: Message, state: dict):
+    q_idx = state["step"] - 1
+    q = KLIMOV_QUESTIONS[q_idx]
+    lang = state["lang"]
+    total = len(KLIMOV_QUESTIONS)
+
+    q_text = f"**{q['id']}/{total}-сұрақ:** {q['kk']}\n\n" if lang == "kk" else f"**Вопрос №{q['id']}/{total}:** {q['ru']}\n\n"
+    opt_a = f"1️⃣ {q['options']['A'][lang]}"
+    opt_b = f"2️⃣ {q['options']['B'][lang]}"
+
+    await message.answer(f"{q_text}{opt_a}\n{opt_b}")
+
+def call_groq_api(prompt: str) -> str:
+    """Вызов API Groq (Qwen 2.5 32B)"""
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": MODEL_NAME,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.5,
+        "max_tokens": 1000
+    }
+    try:
+        res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
+        res.raise_for_status()
+        return res.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        logging.error(f"Groq API Error: {e}")
+        return "Ошибка генерации ответа."
+
+def answer_user_question(lang: str, user_text: str) -> str:
+    prompt_lang = "казахском" if lang == "kk" else "русском"
+    prompt = f"Ответь кратко (1-2 предложения) на {prompt_lang} языке на вопрос пользователя про профориентацию: '{user_text}'"
+    return call_groq_api(prompt)
+
+def generate_ai_report(lang: str, scores: dict) -> str:
+    prompt_lang = "казахском" if lang == "kk" else "русском"
+    
+    prompt = f"""Ты — профессиональный ИИ-консультант по профориентации.
+Сформируй понятный и структурированный заключительный отчет на {prompt_lang} языке для абитуриента на основе результатов теста Климова (ДДО).
+
+БАЛЛЫ ПОЛЬЗОВАТЕЛЯ:
+{scores}
+
+БАЗА ЗНАНИЙ:
+{KB_TEXT}
+
+СТРУКТУРА ОТЧЕТА:
+1. Ведущий тип еңбек заты (доминирующие типы) и его краткое описание.
+2. Конкретные подходящие профессии из базы знаний.
+3. Профессионально важные качества и навыки для развития (Hard/Soft Skills).
+4. Рекомендуемые направления обучения.
+
+Пиши лаконично, структурированно и на чисто литературном {prompt_lang} языке."""
+
+    return call_groq_api(prompt)
+
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    print("🚀 Бот профориентации запущен через Groq API!")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
