@@ -14,7 +14,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-MODEL_NAME = "llama-3.3-70b-versatile"  # Мощная 32B модель Qwen на сервере Groq
+MODEL_NAME = "llama-3.1-8b-instant"
 
 def load_knowledge_base():
     kb_path = "knowledge_base_proforientation.txt"
