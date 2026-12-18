@@ -1,124 +1,53 @@
-import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
 import os
-import asyncio
 import logging
+import threading
 import requests
-from aiogram import Bot, Dispatcher
-from aiogram.filters import CommandStart
-from aiogram.types import Message
-from questions import KLIMOV_QUESTIONS
+from http.server import HTTPServer, BaseHTTPRequestHandler
+
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 
-# Безопасное чтение ключей из переменных окружения
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY_HERE")
+from questions import KLIMOV_QUESTIONS, HOLLAND_QUESTIONS, YOVAYSHA_QUESTIONS
 
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+# ----------------------------------------------------------------------
+# 1. КОНФИГУРАЦИЯ И СЕРВЕР HEALTH-CHECK ДЛЯ RENDER
+# ----------------------------------------------------------------------
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+def run_health_check_server():
+    port = int(os.getenv("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    server.serve_forever()
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 MODEL_NAME = "qwen/qwen3.8-27b"
-
-def load_knowledge_base():
-    kb_path = "knowledge_base_proforientation.txt"
-    if os.path.exists(kb_path):
-        with open(kb_path, "r", encoding="utf-8") as f:
-            return f.read()[:3000]
-    return ""
-
-KB_TEXT = load_knowledge_base()
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
+dp = Dispatcher(storage=MemoryStorage())
 
-user_state = {}
+# ----------------------------------------------------------------------
+# 2. СОСТОЯНИЯ FSM
+# ----------------------------------------------------------------------
+class TestState(StatesGroup):
+    test_type = State()
+    step = State()
+    answers = State()
 
-def get_initial_scores():
-    return {"ЧП": 0, "ЧТ": 0, "ЧЧ": 0, "ЧЗ": 0, "ЧХ": 0}
-
-@dp.message(Command("start"))
-async def cmd_start(message: types.Message):
-    """Главное меню выбора тестов"""
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📌 Тест 1: Предмет труда (по Климову)", callback_data="test_klimov")],
-        [InlineKeyboardButton(text="🎯 Тест 2: Тип личности (по Холланду RIASEC)", callback_data="test_holland")],
-        [InlineKeyboardButton(text="📊 Тест 3: Склонности (по Йовайши)", callback_data="test_yovaysha")],
-        [InlineKeyboardButton(text="🚀 Экспресс-консультация ИИ", callback_data="ai_consult")]
-    ])
-    
-    welcome_text = (
-        "👋 **Сәлеметсіз бе! / Здравствуйте!**\n\n"
-        "Я ваш интерактивный профориентационный консультант.\n"
-        "Выберите тест или нужный раздел в меню ниже:"
-    )
-    await message.answer(welcome_text, reply_markup=keyboard, parse_mode="Markdown")
-
-@dp.message()
-async def handle_message(message: Message):
-    user_id = message.from_user.id
-    raw_text = message.text.strip()
-
-    if user_id not in user_state:
-        user_state[user_id] = {"lang": "ru", "step": 0, "scores": get_initial_scores()}
-
-    state = user_state[user_id]
-
-    if state["step"] == 0:
-        if "1" in raw_text or "қазақ" in raw_text.lower() or "баста" in raw_text.lower():
-            state["lang"] = "kk"
-        else:
-            state["lang"] = "ru"
-        state["step"] = 1
-        await send_question(message, state)
-        return
-
-    clean_text = raw_text.lower().replace(")", "").replace(".", "").replace(":", "").strip()
-
-    current_q_idx = state["step"] - 1
-    if current_q_idx < len(KLIMOV_QUESTIONS):
-        q_data = KLIMOV_QUESTIONS[current_q_idx]
-
-        is_option_a = clean_text in ["a", "а", "1"] or clean_text.startswith("а") or clean_text.startswith("a")
-        is_option_b = clean_text in ["b", "б", "2"] or clean_text.startswith("б") or clean_text.startswith("b")
-
-        if is_option_a:
-            chosen_type = q_data["options"]["A"]["type"]
-            state["scores"][chosen_type] += 1
-            state["step"] += 1
-        elif is_option_b:
-            chosen_type = q_data["options"]["B"]["type"]
-            state["scores"][chosen_type] += 1
-            state["step"] += 1
-        else:
-            await bot.send_chat_action(chat_id=message.chat.id, action="typing")
-            ai_reply = answer_user_question(state["lang"], raw_text)
-            await message.answer(ai_reply)
-            await send_question(message, state)
-            return
-
-        if state["step"] - 1 < len(KLIMOV_QUESTIONS):
-            await send_question(message, state)
-        else:
-            await message.answer("⏳ Рахмет! Нәтижелер талдануда..." if state["lang"] == "kk" else "⏳ Спасибо! Анализирую результаты...")
-            await bot.send_chat_action(chat_id=message.chat.id, action="typing")
-            
-            report = generate_ai_report(state["lang"], state["scores"])
-            await message.answer(report)
-
-async def send_question(message: Message, state: dict):
-    q_idx = state["step"] - 1
-    q = KLIMOV_QUESTIONS[q_idx]
-    lang = state["lang"]
-    total = len(KLIMOV_QUESTIONS)
-
-    q_text = f"**{q['id']}/{total}-сұрақ:** {q['kk']}\n\n" if lang == "kk" else f"**Вопрос №{q['id']}/{total}:** {q['ru']}\n\n"
-    opt_a = f"1️⃣ {q['options']['A'][lang]}"
-    opt_b = f"2️⃣ {q['options']['B'][lang]}"
-
-    await message.answer(f"{q_text}{opt_a}\n{opt_b}")
-
+# ----------------------------------------------------------------------
+# 3. ВЫЗОВ GROQ API
+# ----------------------------------------------------------------------
 def call_groq_api(prompt: str) -> str:
-    """Вызов API Groq с подробным выводом ошибок"""
     clean_key = GROQ_API_KEY.strip() if GROQ_API_KEY else ""
-    
     headers = {
         "Authorization": f"Bearer {clean_key}",
         "Content-Type": "application/json"
@@ -139,51 +68,112 @@ def call_groq_api(prompt: str) -> str:
         logging.error(f"Groq Request Exception: {e}")
         return f"⚠️ Ошибка подключения к Groq: {e}"
 
-def answer_user_question(lang: str, user_text: str) -> str:
-    prompt_lang = "казахском" if lang == "kk" else "русском"
-    prompt = f"Ответь кратко (1-2 предложения) на {prompt_lang} языке на вопрос пользователя про профориентацию: '{user_text}'"
-    return call_groq_api(prompt)
+# ----------------------------------------------------------------------
+# 4. МЕНЮ И ОБРАБОТЧИКИ
+# ----------------------------------------------------------------------
+def get_main_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📌 Тест 1: Предмет труда (Климов)", callback_data="start_klimov")],
+        [InlineKeyboardButton(text="🎯 Тест 2: Тип личности (Холланд RIASEC)", callback_data="start_holland")],
+        [InlineKeyboardButton(text="📊 Тест 3: Склонности (Йовайши)", callback_data="start_yovaysha")]
+    ])
 
-def generate_ai_report(lang: str, scores: dict) -> str:
-    prompt_lang = "казахском" if lang == "kk" else "русском"
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message, state: FSMContext):
+    await state.clear()
+    welcome_text = (
+        "👋 **Сәлеметсіз бе! / Здравствуйте!**\n\n"
+        "Я ваш интерактивный профориентационный консультант.\n"
+        "Выберите тест из списка ниже, чтобы определить свои профессиональные склонности:"
+    )
+    await message.answer(welcome_text, reply_markup=get_main_keyboard(), parse_mode="Markdown")
+
+@dp.callback_query(F.data.startswith("start_"))
+async def start_selected_test(callback: types.CallbackQuery, state: FSMContext):
+    test_type = callback.data.replace("start_", "")
+    await state.update_data(test_type=test_type, step=0, answers={})
+    await callback.answer()
+    await send_question(callback.message, state)
+
+async def send_question(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    test_type = data["test_type"]
+    step = data["step"]
     
-    prompt = f"""Ты — профессиональный ИИ-консультант по профориентации.
-Сформируй понятный и структурированный заключительный отчет на {prompt_lang} языке для абитуриента на основе результатов теста Климова (ДДО).
+    questions = (
+        KLIMOV_QUESTIONS if test_type == "klimov" else
+        HOLLAND_QUESTIONS if test_type == "holland" else
+        YOVAYSHA_QUESTIONS
+    )
+    
+    if step >= len(questions):
+        await finish_test(message, state)
+        return
+        
+    q = questions[step]
+    text_header = f"**Сұрақ / Вопрос {step + 1} / {len(questions)}**"
+    if "question" in q:
+        text_header += f"\n_{q['question']}_"
+        
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"1️⃣ {q['a'][0]}", callback_data="ans_a")],
+        [InlineKeyboardButton(text=f"2️⃣ {q['b'][0]}", callback_data="ans_b")]
+    ])
+    
+    await message.answer(f"{text_header}\n\n1️⃣ {q['a'][0]}\n2️⃣ {q['b'][0]}", reply_markup=keyboard, parse_mode="Markdown")
 
-БАЛЛЫ ПОЛЬЗОВАТЕЛЯ:
-{scores}
+@dp.callback_query(F.data.in_(["ans_a", "ans_b"]))
+async def process_answer(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    test_type = data["test_type"]
+    step = data["step"]
+    answers = data.get("answers", {})
+    
+    questions = (
+        KLIMOV_QUESTIONS if test_type == "klimov" else
+        HOLLAND_QUESTIONS if test_type == "holland" else
+        YOVAYSHA_QUESTIONS
+    )
+    
+    q = questions[step]
+    choice = q["a"][1] if callback.data == "ans_a" else q["b"][1]
+    answers[choice] = answers.get(choice, 0) + 1
+    
+    await state.update_data(step=step + 1, answers=answers)
+    await callback.answer()
+    await send_question(callback.message, state)
 
-БАЗА ЗНАНИЙ:
-{KB_TEXT}
+async def finish_test(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    test_type = data["test_type"]
+    answers = data.get("answers", {})
+    
+    await message.answer("⏳ **Анализирую ваши ответы через ИИ Groq... Пожалуйста, подождите...**", parse_mode="Markdown")
+    
+    prompt = f"""
+Ты профессиональный профориентолог и карьерный консультант.
+Пользователь прошел тест профориентации: {test_type.upper()}.
+Набранные баллы по шкалам: {answers}.
 
-СТРУКТУРА ОТЧЕТА:
-1. Ведущий тип еңбек заты (доминирующие типы) и его краткое описание.
-2. Конкретные подходящие профессии из базы знаний.
-3. Профессионально важные качества и навыки для развития (Hard/Soft Skills).
-4. Рекомендуемые направления обучения.
+Сформируй развернутый отчет двуязычно (на казахском и русском языках):
+1. Опиши ведущие склонности и психотип пользователя на основе баллов.
+2. Предложи 3-5 конкретных актуальных профессий с описанием требований к навыкам.
+3. Дай пошаговые рекомендации по выбору образования и развитию.
+"""
+    result_text = call_groq_api(prompt)
+    
+    await message.answer(result_text, reply_markup=get_main_keyboard())
+    await state.clear()
 
-Пиши лаконично, структурированно и на чисто литературном {prompt_lang} языке."""
-
-    return call_groq_api(prompt)
-
-class HealthCheckHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"OK")
-
-def run_health_check_server():
-    port = int(os.getenv("PORT", 8080))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    server.serve_forever()
-
+# ----------------------------------------------------------------------
+# 5. ЗАПУСК БОТА
+# ----------------------------------------------------------------------
 async def main():
     logging.basicConfig(level=logging.INFO)
-    # Запуск фонового сервера для бесплатного тарифа Render
     threading.Thread(target=run_health_check_server, daemon=True).start()
-    
-    print("🚀 Бот профориентации запущен через Groq API!")
+    print("🚀 Бот профориентации с поддержкой всех тестов запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
+    import asyncio
     asyncio.run(main())
