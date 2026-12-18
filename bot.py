@@ -35,13 +35,17 @@ if os.path.exists(KB_FILE_PATH):
         logging.error(f"Ошибка чтения файла базы знаний: {e}")
 
 # ----------------------------------------------------------------------
-# 2. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER
+# 2. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER (С ПОДДЕРЖКОЙ GET И HEAD)
 # ----------------------------------------------------------------------
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"OK")
+        
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
 
 def run_health_check_server():
     port = int(os.getenv("PORT", 8080))
@@ -79,7 +83,36 @@ TEST_NAMES = {
 }
 
 # ----------------------------------------------------------------------
-# 4. ВЫЗОВ ИИ
+# 4. БЕЗОПАСНАЯ ОТПРАВКА ДЛИННЫХ СООБЩЕНИЙ (ЛИМИТ TELEGRAM 4096 СИМВОЛОВ)
+# ----------------------------------------------------------------------
+async def send_long_message(message: types.Message, text: str, reply_markup=None):
+    """Автоматическая разбивка сообщений при превышении лимита 4000 символов"""
+    if len(text) <= 4000:
+        try:
+            await message.answer(text, reply_markup=reply_markup, parse_mode="Markdown")
+        except Exception:
+            await message.answer(text, reply_markup=reply_markup)
+        return
+    
+    chunks = []
+    while len(text) > 4000:
+        split_pos = text.rfind("\n", 0, 4000)
+        if split_pos == -1:
+            split_pos = 4000
+        chunks.append(text[:split_pos])
+        text = text[split_pos:].lstrip()
+    if text:
+        chunks.append(text)
+        
+    for i, chunk in enumerate(chunks):
+        markup = reply_markup if i == len(chunks) - 1 else None
+        try:
+            await message.answer(chunk, reply_markup=markup, parse_mode="Markdown")
+        except Exception:
+            await message.answer(chunk, reply_markup=markup)
+
+# ----------------------------------------------------------------------
+# 5. ВЫЗОВ ИИ
 # ----------------------------------------------------------------------
 def call_groq_api(prompt: str) -> str:
     clean_key = GROQ_API_KEY.strip() if GROQ_API_KEY else ""
@@ -91,7 +124,7 @@ def call_groq_api(prompt: str) -> str:
         "model": MODEL_NAME,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.4,
-        "max_tokens": 1300
+        "max_tokens": 1200
     }
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=35)
@@ -104,7 +137,7 @@ def call_groq_api(prompt: str) -> str:
         return f"⚠️ Ошибка подключения к ИИ: {e}"
 
 # ----------------------------------------------------------------------
-# 5. КНОПКИ И МЕНЮ
+# 6. КНОПКИ И МЕНЮ
 # ----------------------------------------------------------------------
 def get_language_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -225,8 +258,8 @@ async def send_question(message: types.Message, state: FSMContext):
     if "question" in q:
         text_header += f"\n_{q['question']}_"
         
-    text_a = q["a"][0]
-    text_b = q["b"][0]
+    text_a = q["a"]
+    text_b = q["b"]
         
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"1️⃣ {text_a}", callback_data="ans_a")],
@@ -255,7 +288,7 @@ async def process_choice(message: types.Message, state: FSMContext, choice_code:
         
     q = questions[step]
     selected_option = q["a"] if choice_code == "ans_a" else q["b"]
-    category = selected_option[1]
+    category = str(selected_option)
     
     answers[category] = answers.get(category, 0) + 1
     
@@ -311,7 +344,7 @@ async def finish_current_step(message: types.Message, state: FSMContext):
 3. Дай пошаговые рекомендации по выбору образования и карьере (согласно направлениям обучения из базы знаний).
 """
         result_text = await asyncio.to_thread(call_groq_api, prompt)
-        await message.answer(result_text, reply_markup=get_main_keyboard(lang))
+        await send_long_message(message, result_text, reply_markup=get_main_keyboard(lang))
         await state.clear()
         await state.update_data(lang=lang)
         
@@ -347,17 +380,17 @@ async def finish_current_step(message: types.Message, state: FSMContext):
 4. Построй персональную дорожную карту развития и укажи подходящие направления высшего и среднего образования из базы знаний.
 """
             result_text = await asyncio.to_thread(call_groq_api, prompt)
-            await message.answer(result_text, reply_markup=get_main_keyboard(lang))
+            await send_long_message(message, result_text, reply_markup=get_main_keyboard(lang))
             await state.clear()
             await state.update_data(lang=lang)
 
 # ----------------------------------------------------------------------
-# 6. ЗАПУСК БОТА
+# 7. ЗАПУСК БОТА
 # ----------------------------------------------------------------------
 async def main():
     logging.basicConfig(level=logging.INFO)
     threading.Thread(target=run_health_check_server, daemon=True).start()
-    print("🚀 Бот профориентации с поддержкой базы знаний запущен!")
+    print("🚀 Бот профориентации запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
