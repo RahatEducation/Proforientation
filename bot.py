@@ -21,7 +21,7 @@ from questions import (
 )
 
 # ----------------------------------------------------------------------
-# 1. ЗАГРУЗКА БАЗЫ ЗНАНИЙ ИЗ ФАЙЛА
+# 1. ЗАГРУЗКА БАЗЫ ЗНАНИЙ
 # ----------------------------------------------------------------------
 KB_FILE_PATH = "knowledge_base_proforientation.txt"
 KB_CONTENT = ""
@@ -35,7 +35,7 @@ if os.path.exists(KB_FILE_PATH):
         logging.error(f"Ошибка чтения файла базы знаний: {e}")
 
 # ----------------------------------------------------------------------
-# 2. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER (С ПОДДЕРЖКОЙ GET И HEAD)
+# 2. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER (GET И HEAD)
 # ----------------------------------------------------------------------
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -67,10 +67,10 @@ class UserState(StatesGroup):
     lang = State()          # "kz" или "ru"
     mode = State()          # "single" или "full"
     test_type = State()     # "klimov", "holland", "yovaysha", "ikigai", "schein"
-    full_index = State()    # индекс текущего теста в режиме "full"
-    step = State()          # номер текущего вопроса
-    answers = State()       # ответы текущего теста
-    all_results = State()   # результаты всех тестов для комплексного отчета
+    full_index = State()    # индекс текущего теста
+    step = State()          # номер вопроса
+    answers = State()       # ответы
+    all_results = State()   # результаты всех тестов
 
 TEST_SEQUENCE = ["klimov", "holland", "yovaysha", "ikigai", "schein"]
 
@@ -83,10 +83,9 @@ TEST_NAMES = {
 }
 
 # ----------------------------------------------------------------------
-# 4. БЕЗОПАСНАЯ ОТПРАВКА ДЛИННЫХ СООБЩЕНИЙ (ЛИМИТ TELEGRAM 4096 СИМВОЛОВ)
+# 4. БЕЗОПАСНАЯ ОТПРАВКА ДЛИННЫХ СООБЩЕНИЙ
 # ----------------------------------------------------------------------
 async def send_long_message(message: types.Message, text: str, reply_markup=None):
-    """Автоматическая разбивка сообщений при превышении лимита 4000 символов"""
     if len(text) <= 4000:
         try:
             await message.answer(text, reply_markup=reply_markup, parse_mode="Markdown")
@@ -112,7 +111,7 @@ async def send_long_message(message: types.Message, text: str, reply_markup=None
             await message.answer(chunk, reply_markup=markup)
 
 # ----------------------------------------------------------------------
-# 5. ВЫЗОВ ИИ
+# 5. ВЫЗОВ ИИ GROQ
 # ----------------------------------------------------------------------
 def call_groq_api(prompt: str) -> str:
     clean_key = GROQ_API_KEY.strip() if GROQ_API_KEY else ""
@@ -124,7 +123,7 @@ def call_groq_api(prompt: str) -> str:
         "model": MODEL_NAME,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.4,
-        "max_tokens": 900  # Уменьшено с 1200 до 900, чтобы не превышать лимит Groq (1000 OTPM)
+        "max_tokens": 900
     }
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=35)
@@ -256,10 +255,11 @@ async def send_question(message: types.Message, state: FSMContext):
     text_header = f"**{prefix}Вопрос {step + 1} / {len(questions)}**" if lang == "ru" else f"**{prefix}Сұрақ {step + 1} / {len(questions)}**"
     
     if "question" in q:
-        text_header += f"\n_{q['question']}_"
+        q_text = q["question"][lang] if isinstance(q["question"], dict) else q["question"]
+        text_header += f"\n_{q_text}_"
         
-    text_a = q["a"]
-    text_b = q["b"]
+    text_a = q["a"][lang] if isinstance(q["a"], dict) else q["a"]
+    text_b = q["b"][lang] if isinstance(q["b"], dict) else q["b"]
         
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"1️⃣ {text_a}", callback_data="ans_a")],
@@ -288,8 +288,8 @@ async def process_choice(message: types.Message, state: FSMContext, choice_code:
         
     q = questions[step]
     selected_option = q["a"] if choice_code == "ans_a" else q["b"]
-    category = str(selected_option)
     
+    category = selected_option["cat"] if isinstance(selected_option, dict) and "cat" in selected_option else str(selected_option)
     answers[category] = answers.get(category, 0) + 1
     
     await state.update_data(step=step + 1, answers=answers)
