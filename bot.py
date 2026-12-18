@@ -124,14 +124,13 @@ def call_groq_api(prompt: str) -> str:
         "model": MODEL_NAME,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.4,
-        "max_tokens": 1200
+        "max_tokens": 900  # Уменьшено с 1200 до 900, чтобы не превышать лимит Groq (1000 OTPM)
     }
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=35)
         if res.status_code != 200:
             logging.error(f"Groq API Error {res.status_code}: {res.text}")
             return f"⚠️ Ошибка сервера ИИ ({res.status_code})"
-        # Обратите внимание на [0] после ["choices"]
         return res.json()["choices"][0]["message"]["content"]
     except Exception as e:
         logging.error(f"Groq Request Exception: {e}")
