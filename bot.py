@@ -117,7 +117,6 @@ async def send_question(message: Message, state: dict):
 
 def call_groq_api(prompt: str) -> str:
     """Вызов API Groq с подробным выводом ошибок"""
-    # .strip() автоматически удаляет случайные пробелы вокруг ключа
     clean_key = GROQ_API_KEY.strip() if GROQ_API_KEY else ""
     
     headers = {
@@ -135,7 +134,7 @@ def call_groq_api(prompt: str) -> str:
         if res.status_code != 200:
             logging.error(f"Groq API Error {res.status_code}: {res.text}")
             return f"⚠️ Ошибка Groq API ({res.status_code}): {res.text[:150]}"
-        return res.json()["choices"]["message"]["content"]
+        return res.json()["choices"][0]["message"]["content"]
     except Exception as e:
         logging.error(f"Groq Request Exception: {e}")
         return f"⚠️ Ошибка подключения к Groq: {e}"
