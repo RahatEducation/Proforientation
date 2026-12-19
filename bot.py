@@ -40,7 +40,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
             free_tests_used INTEGER DEFAULT 0,
-            is_paid INTEGER DEFAULT 0
+            is_paid INTEGER DEFAULT 0,
+            lang TEXT DEFAULT 'ru'
         )
     ''')
     conn.commit()
@@ -337,6 +338,21 @@ async def select_language(callback: types.CallbackQuery, state: FSMContext):
         
     await callback.message.answer(text, reply_markup=get_main_keyboard(lang), parse_mode="Markdown")
 
+def set_user_lang(user_id: int, lang: str):
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET lang = ? WHERE user_id = ?", (lang, user_id))
+    conn.commit()
+    conn.close()
+
+def get_user_lang(user_id: int) -> str:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT lang FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row and row[0] else "ru"
+    
 @dp.callback_query(F.data.startswith("start_single_"))
 async def start_single_test(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
