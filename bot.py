@@ -24,7 +24,7 @@ from questions import (
 # ----------------------------------------------------------------------
 # 1. НАСТРОЙКИ И АДМИНИСТРИРОВАНИЕ
 # ----------------------------------------------------------------------
-ADMIN_USERNAME = "Zhomart773"  # Укажите ваш Telegram username без @
+ADMIN_USERNAME = "Zhomart773"  # Ваш логин Telegram без @
 KASPI_PHONE = "+7 778 391 72 03"
 PRICE_KZT = "1 500 ₸"
 
@@ -250,8 +250,8 @@ def get_main_keyboard(lang: str):
         ])
 
 async def show_paywall(message: types.Message, lang: str, user_id: int):
-    # Очищаем username от символа @ и пробелов
     clean_admin = ADMIN_USERNAME.replace('@', '').strip()
+    tg_url = f"[suspicious link removed]{clean_admin}"
     
     if lang == "kz":
         pay_text = (
@@ -275,7 +275,7 @@ async def show_paywall(message: types.Message, lang: str, user_id: int):
         btn_text = "💬 Отправить чек (Менеджер)"
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=btn_text, url=f"[suspicious link removed]{clean_admin}")]
+        [InlineKeyboardButton(text=btn_text, url=tg_url)]
     ])
     await message.answer(pay_text, reply_markup=keyboard, parse_mode="Markdown")
 
