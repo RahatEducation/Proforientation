@@ -198,7 +198,8 @@ def call_groq_api(prompt: str) -> str:
         if res.status_code != 200:
             logging.error(f"Groq API Error {res.status_code}: {res.text}")
             return f"⚠️ Ошибка сервера ИИ ({res.status_code})"
-        return res.json()["choices"]["message"]["content"]
+        # Обратите внимание на [0] после ["choices"]
+        return res.json()["choices"][0]["message"]["content"]
     except Exception as e:
         logging.error(f"Groq Request Exception: {e}")
         return f"⚠️ Ошибка подключения к ИИ: {e}"
