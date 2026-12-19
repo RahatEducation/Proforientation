@@ -56,7 +56,7 @@ def check_user_access(user_id: int) -> bool:
         cursor.execute("INSERT INTO users (user_id, free_tests_used, is_paid) VALUES (?, 0, 0)", (user_id,))
         conn.commit()
         conn.close()
-        return True  # 1-я попытка бесплатная
+        return True  # 1 бесплатный доступ
         
     free_used, is_paid = row
     conn.close()
@@ -116,8 +116,12 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
 
 def run_health_check_server():
     port = int(os.getenv("PORT", 8080))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    server.serve_forever()
+    try:
+        server = HTTPServer(("", port), HealthCheckHandler)
+        print(f"🌐 Health-check сервер успешно запущен на порту {port}!")
+        server.serve_forever()
+    except Exception as e:
+        logging.error(f"❌ Ошибка запуска Health-check сервера: {e}")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -513,10 +517,11 @@ async def finish_current_step(message: types.Message, state: FSMContext):
 async def main():
     logging.basicConfig(level=logging.INFO)
     init_db()
-    threading.Thread(target=run_health_check_server, daemon=True).start()
     await bot.delete_webhook(drop_pending_updates=True)
     print("🚀 Бот профориентации запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
+    # Запускаем веб-сервер ДО asyncio.run(main()), чтобы Render не отменил деплой по таймауту
+    threading.Thread(target=run_health_check_server, daemon=True).start()
     asyncio.run(main())
