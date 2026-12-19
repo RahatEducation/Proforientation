@@ -251,7 +251,10 @@ def get_main_keyboard(lang: str):
 
 async def show_paywall(message: types.Message, lang: str, user_id: int):
     clean_admin = ADMIN_USERNAME.replace('@', '').strip()
-    tg_url = f"[suspicious link removed]{clean_admin}"
+    
+    # Формируем чистую ссылку на Telegram без спецсимволов и скобок
+    domain = "t.me"
+    tg_url = f"https://{domain}/{clean_admin}"
     
     if lang == "kz":
         pay_text = (
