@@ -2,6 +2,7 @@ import os
 import logging
 import threading
 import asyncio
+import sqlite3
 import requests
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -21,7 +22,65 @@ from questions import (
 )
 
 # ----------------------------------------------------------------------
-# 1. ЗАГРУЗКА БАЗЫ ЗНАНИЙ
+# 1. НАСТРОЙКИ И АДМИНИСТРИРОВАНИЕ
+# ----------------------------------------------------------------------
+ADMIN_USERNAME = "your_telegram_username"  # Укажите ваш Telegram username без @
+PRICE_KZT = "1 500 ₸"
+
+# ----------------------------------------------------------------------
+# 2. РАБОТА С БАЗОЙ ДАННЫХ SQLITE
+# ----------------------------------------------------------------------
+DB_PATH = "bot_database.db"
+
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY,
+            free_tests_used INTEGER DEFAULT 0,
+            is_paid INTEGER DEFAULT 0
+        )
+    ''')
+    conn.commit()
+    conn.close()
+    print("✅ База данных SQLite успешно инициализирована!")
+
+def check_user_access(user_id: int) -> bool:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT free_tests_used, is_paid FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    
+    if not row:
+        cursor.execute("INSERT INTO users (user_id, free_tests_used, is_paid) VALUES (?, 0, 0)", (user_id,))
+        conn.commit()
+        conn.close()
+        return True  # 1-я попытка бесплатная
+        
+    free_used, is_paid = row
+    conn.close()
+    
+    if is_paid == 1 or free_used < 1:
+        return True
+    return False
+
+def record_test_completion(user_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET free_tests_used = free_tests_used + 1 WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+
+def grant_paid_access(user_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO users (user_id, free_tests_used, is_paid) VALUES (?, 0, 1) ON CONFLICT(user_id) DO UPDATE SET is_paid=1", (user_id,))
+    conn.commit()
+    conn.close()
+
+# ----------------------------------------------------------------------
+# 3. ЗАГРУЗКА БАЗЫ ЗНАНИЙ
 # ----------------------------------------------------------------------
 KB_FILE_PATH = "knowledge_base_proforientation.txt"
 KB_CONTENT = ""
@@ -35,7 +94,7 @@ if os.path.exists(KB_FILE_PATH):
         logging.error(f"Ошибка чтения файла базы знаний: {e}")
 
 # ----------------------------------------------------------------------
-# СЕРВЕР HEALTH-CHECK ДЛЯ RENDER И CRON-JOB (ОТДАЕТ СТРОГО 2 БАЙТА)
+# 4. СЕРВЕР HEALTH-CHECK ДЛЯ RENDER И CRON-JOB
 # ----------------------------------------------------------------------
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -53,9 +112,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def log_message(self, format, *args):
-        # Отключаем спам логов в консоли от регулярных пингов cron-job
         return
-        
+
 def run_health_check_server():
     port = int(os.getenv("PORT", 8080))
     server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
@@ -70,16 +128,16 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
 # ----------------------------------------------------------------------
-# 3. СОСТОЯНИЯ FSM
+# 5. СОСТОЯНИЯ FSM
 # ----------------------------------------------------------------------
 class UserState(StatesGroup):
-    lang = State()          # "kz" или "ru"
-    mode = State()          # "single" или "full"
-    test_type = State()     # "klimov", "holland", "yovaysha", "ikigai", "schein"
-    full_index = State()    # индекс текущего теста
-    step = State()          # номер вопроса
-    answers = State()       # ответы
-    all_results = State()   # результаты всех тестов
+    lang = State()          
+    mode = State()          
+    test_type = State()     
+    full_index = State()    
+    step = State()          
+    answers = State()       
+    all_results = State()   
 
 TEST_SEQUENCE = ["klimov", "holland", "yovaysha", "ikigai", "schein"]
 
@@ -92,7 +150,7 @@ TEST_NAMES = {
 }
 
 # ----------------------------------------------------------------------
-# 4. БЕЗОПАСНАЯ ОТПРАВКА ДЛИННЫХ СООБЩЕНИЙ
+# 6. ВЫЗОВ ИИ GROQ И ОТПРАВКА СООБЩЕНИЙ
 # ----------------------------------------------------------------------
 async def send_long_message(message: types.Message, text: str, reply_markup=None):
     if len(text) <= 4000:
@@ -119,9 +177,6 @@ async def send_long_message(message: types.Message, text: str, reply_markup=None
         except Exception:
             await message.answer(chunk, reply_markup=markup)
 
-# ----------------------------------------------------------------------
-# 5. ВЫЗОВ ИИ GROQ
-# ----------------------------------------------------------------------
 def call_groq_api(prompt: str) -> str:
     clean_key = GROQ_API_KEY.strip() if GROQ_API_KEY else ""
     headers = {
@@ -139,13 +194,13 @@ def call_groq_api(prompt: str) -> str:
         if res.status_code != 200:
             logging.error(f"Groq API Error {res.status_code}: {res.text}")
             return f"⚠️ Ошибка сервера ИИ ({res.status_code})"
-        return res.json()["choices"][0]["message"]["content"]
+        return res.json()["choices"]["message"]["content"]
     except Exception as e:
         logging.error(f"Groq Request Exception: {e}")
         return f"⚠️ Ошибка подключения к ИИ: {e}"
 
 # ----------------------------------------------------------------------
-# 6. КНОПКИ И МЕНЮ
+# 7. КНОПКИ И МЕНЮ
 # ----------------------------------------------------------------------
 def get_language_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -175,6 +230,36 @@ def get_main_keyboard(lang: str):
             [InlineKeyboardButton(text="🌐 Сменить язык / Тілді ауыстыру", callback_data="change_lang")]
         ])
 
+async def show_paywall(message: types.Message, lang: str, user_id: int):
+    if lang == "kz":
+        pay_text = (
+            f"🔒 **Тегін сынақ лимиті аяқталды.**\n\n"
+            f"Профориентациялық тестілеуді қайта өту немесе толық портретті алу үшін қолжетімділікті төлеңіз.\n\n"
+            f"💳 **Төлем құны:** {PRICE_KZT}\n"
+            f"📱 **Kaspi арқылы төлеу:** Перевод бойынша немесе QR\n"
+            f"🆔 **Сіздің Telegram ID:** `{user_id}`\n\n"
+            f"Төлем жасаған соң, чек скриншоты мен Telegram ID-ді менеджерге жіберіңіз: @{ADMIN_USERNAME}"
+        )
+        btn_text = "💬 Чек жіберу (Менеджер)"
+    else:
+        pay_text = (
+            f"🔒 **Бесплатный лимит попыток исчерпан.**\n\n"
+            f"Для повторного прохождения тестов и получения подробного портрета необходимо оплатить доступ.\n\n"
+            f"💳 **Стоимость доступа:** {PRICE_KZT}\n"
+            f"📱 **Оплата через Kaspi:** По номеру / Перевод / QR\n"
+            f"🆔 **Ваш Telegram ID:** `{user_id}`\n\n"
+            f"После оплаты отправьте скриншот чека и ваш ID администратору: @{ADMIN_USERNAME}"
+        )
+        btn_text = "💬 Отправить чек (Менеджер)"
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=btn_text, url=f"[suspicious link removed]{ADMIN_USERNAME}")]
+    ])
+    await message.answer(pay_text, reply_markup=keyboard, parse_mode="Markdown")
+
+# ----------------------------------------------------------------------
+# 8. ОБРАБОТЧИКИ КОМАНД И ТЕСТОВ
+# ----------------------------------------------------------------------
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message, state: FSMContext):
     await state.clear()
@@ -184,6 +269,20 @@ async def cmd_start(message: types.Message, state: FSMContext):
         "Выберите удобный для вас язык:"
     )
     await message.answer(welcome_text, reply_markup=get_language_keyboard(), parse_mode="Markdown")
+
+@dp.message(Command("grant"))
+async def cmd_grant_access(message: types.Message):
+    args = message.text.split()
+    if len(args) > 1 and args[1].isdigit():
+        target_id = int(args[1])
+        grant_paid_access(target_id)
+        await message.answer(f"✅ Пользователю `{target_id}` успешно выдан полный доступ!", parse_mode="Markdown")
+        try:
+            await bot.send_message(target_id, "🎉 **Вам открыт полный оплаченный доступ к профориентационным тестам!**\nНажмите /start для начала.", parse_mode="Markdown")
+        except Exception:
+            pass
+    else:
+        await message.answer("⚠️ Использование: `/grant Telegram_ID` (например, `/grant 12345678`)", parse_mode="Markdown")
 
 @dp.callback_query(F.data.in_(["set_lang_kz", "set_lang_ru", "change_lang"]))
 async def select_language(callback: types.CallbackQuery, state: FSMContext):
@@ -205,10 +304,16 @@ async def select_language(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("start_single_"))
 async def start_single_test(callback: types.CallbackQuery, state: FSMContext):
-    test_type = callback.data.replace("start_single_", "")
+    user_id = callback.from_user.id
     user_data = await state.get_data()
     lang = user_data.get("lang", "ru")
     
+    if not check_user_access(user_id):
+        await callback.answer()
+        await show_paywall(callback.message, lang, user_id)
+        return
+
+    test_type = callback.data.replace("start_single_", "")
     await state.update_data(mode="single", test_type=test_type, step=0, answers={})
     await callback.answer()
     
@@ -220,10 +325,16 @@ async def start_single_test(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "start_full_mode")
 async def start_full_mode(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
     user_data = await state.get_data()
     lang = user_data.get("lang", "ru")
     
-    await state.update_data(mode="full", full_index=0, test_type=TEST_SEQUENCE[0], step=0, answers={}, all_results={})
+    if not check_user_access(user_id):
+        await callback.answer()
+        await show_paywall(callback.message, lang, user_id)
+        return
+
+    await state.update_data(mode="full", full_index=0, test_type=TEST_SEQUENCE, step=0, answers={}, all_results={})
     await callback.answer()
     
     if lang == "kz":
@@ -333,6 +444,7 @@ async def finish_current_step(message: types.Message, state: FSMContext):
     test_type = data.get("test_type", "klimov")
     answers = data.get("answers", {})
     lang = data.get("lang", "ru")
+    user_id = message.from_user.id
     
     kb_context = f"\n\nОБЯЗАТЕЛЬНО ИСПОЛЬЗУЙ СЛЕДУЮЩУЮ БАЗУ ЗНАНИЙ И МАТРИЦУ РАСШИФРОВКИ:\n{KB_CONTENT}\n" if KB_CONTENT else ""
     
@@ -353,6 +465,7 @@ async def finish_current_step(message: types.Message, state: FSMContext):
 3. Дай пошаговые рекомендации по выбору образования и карьере (согласно направлениям обучения из базы знаний).
 """
         result_text = await asyncio.to_thread(call_groq_api, prompt)
+        record_test_completion(user_id)
         await send_long_message(message, result_text, reply_markup=get_main_keyboard(lang))
         await state.clear()
         await state.update_data(lang=lang)
@@ -389,18 +502,19 @@ async def finish_current_step(message: types.Message, state: FSMContext):
 4. Построй персональную дорожную карту развития и укажи подходящие направления высшего и среднего образования из базы знаний.
 """
             result_text = await asyncio.to_thread(call_groq_api, prompt)
+            record_test_completion(user_id)
             await send_long_message(message, result_text, reply_markup=get_main_keyboard(lang))
             await state.clear()
             await state.update_data(lang=lang)
 
 # ----------------------------------------------------------------------
-# 7. ЗАПУСК БОТА
+# 9. ЗАПУСК БОТА
 # ----------------------------------------------------------------------
 async def main():
     logging.basicConfig(level=logging.INFO)
     init_db()
     threading.Thread(target=run_health_check_server, daemon=True).start()
-    await bot.delete_webhook(drop_pending_updates=True)  # <-- Сбрасывает зависшие вебхуки
+    await bot.delete_webhook(drop_pending_updates=True)
     print("🚀 Бот профориентации запущен!")
     await dp.start_polling(bot)
 
