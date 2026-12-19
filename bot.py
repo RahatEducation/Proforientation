@@ -24,7 +24,7 @@ from questions import (
 # ----------------------------------------------------------------------
 # 1. НАСТРОЙКИ И АДМИНИСТРИРОВАНИЕ
 # ----------------------------------------------------------------------
-ADMIN_USERNAME = "your_telegram_username"  # Укажите ваш Telegram username без @
+ADMIN_USERNAME = "Zhomart773"  # Укажите ваш Telegram username без @
 KASPI_PHONE = "+7 778 391 72 03"
 PRICE_KZT = "1 500 ₸"
 
@@ -250,6 +250,9 @@ def get_main_keyboard(lang: str):
         ])
 
 async def show_paywall(message: types.Message, lang: str, user_id: int):
+    # Очищаем username от символа @ и пробелов
+    clean_admin = ADMIN_USERNAME.replace('@', '').strip()
+    
     if lang == "kz":
         pay_text = (
             f"🔒 **Тегін сынақ лимиті аяқталды.**\n\n"
@@ -257,7 +260,7 @@ async def show_paywall(message: types.Message, lang: str, user_id: int):
             f"💳 **Төлем құны:** {PRICE_KZT}\n"
             f"📱 **Kaspi Перевод:** `{KASPI_PHONE}`\n"
             f"🆔 **Сіздің Telegram ID:** `{user_id}`\n\n"
-            f"Төлем жасаған соң, чек скриншотын мен Telegram ID-ді менеджерге жіберіңіз: @{ADMIN_USERNAME}"
+            f"Төлем жасаған соң, чек скриншотын мен Telegram ID-ді менеджерге жіберіңіз: @{clean_admin}"
         )
         btn_text = "💬 Чек жіберу (Менеджер)"
     else:
@@ -267,12 +270,12 @@ async def show_paywall(message: types.Message, lang: str, user_id: int):
             f"💳 **Стоимость доступа:** {PRICE_KZT}\n"
             f"📱 **Kaspi Перевод:** `{KASPI_PHONE}`\n"
             f"🆔 **Ваш Telegram ID:** `{user_id}`\n\n"
-            f"После оплаты отправьте скриншот чека и ваш ID администратору: @{ADMIN_USERNAME}"
+            f"После оплаты отправьте скриншот чека и ваш ID администратору: @{clean_admin}"
         )
         btn_text = "💬 Отправить чек (Менеджер)"
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=btn_text, url=f"[suspicious link removed]{ADMIN_USERNAME.replace('@', '')}")]
+        [InlineKeyboardButton(text=btn_text, url=f"[suspicious link removed]{clean_admin}")]
     ])
     await message.answer(pay_text, reply_markup=keyboard, parse_mode="Markdown")
 
